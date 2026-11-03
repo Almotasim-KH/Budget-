@@ -4,6 +4,7 @@
   "description": "Finance Command Center with login and MySQL per-user storage",
   "type": "commonjs",
   "main": "backend/index.js",
+  "engines": { "node": "24.x" },
   "scripts": {
     "start": "node backend/index.js",
     "dev": "node backend/index.js --dev",

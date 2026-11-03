@@ -1,5 +1,6 @@
 node_modules/
 .env
+DB.md
 *.log
 .claude/
 .mcp.json
@@ -8,3 +9,7 @@ node_modules/
 
 # Local-only clutter: build archives, screenshots, scratch files
 ignore/
+project-bundle.md
+
+# Personal finance data, never push (repo is public)
+/Budget tracker.xlsx
