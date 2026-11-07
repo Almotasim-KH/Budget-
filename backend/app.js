@@ -5,7 +5,6 @@ const express = require("express");
 const session = require("express-session");
 const MySQLStore = require("express-mysql-session")(session);
 
-const { sessionPool } = require("./db");
 const { router: authRouter } = require("./auth");
 const dataRouter = require("./data");
 
@@ -22,12 +21,12 @@ function buildApp() {
   app.use(express.json({ limit: "5mb" }));
 
   // In production the session lives in MySQL. Locally (dev) we fall back to the
-  // default in-memory store so the app runs without a database — guest mode is
-  // entirely client-side, so no MySQL is needed just to preview the frontend.
+  // default in-memory store so the app runs without a database. db.js is only
+  // loaded in production so dev mode never opens a MySQL connection.
   app.use(
     session({
       store: isProd
-        ? new MySQLStore({ createDatabaseTable: true }, sessionPool)
+        ? new MySQLStore({ createDatabaseTable: true }, require("./db").sessionPool)
         : undefined,
       secret: process.env.SESSION_SECRET,
       resave: false,

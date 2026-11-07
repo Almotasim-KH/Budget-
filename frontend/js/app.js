@@ -236,7 +236,110 @@ function monthIncome(mk){ return txInMonth(mk).filter(t=>t.type==="income").redu
 function monthExpense(mk){ return txInMonth(mk).filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0); }
 function catSpend(catId,mk){ return txInMonth(mk).filter(t=>t.type==="expense"&&t.categoryId===catId).reduce((s,t)=>s+t.amount,0); }
 function totalSaved(){ return state.goals.reduce((s,g)=>s+goalSaved(g),0); }
-function goalSaved(g){ return (g.contributions||[]).reduce((s,c)=>s+c.amount,0); }
+// Sums are rounded to cents so 0.7 + 0.4 compares equal to a 1.1 target.
+function cents(n){ return Math.round(n*100)/100; }
+function goalSaved(g){ return cents((g.contributions||[]).reduce((s,c)=>s+c.amount,0)); }
+function goalSavedInMonth(g,mk){ return cents((g.contributions||[]).filter(c=>monthKey(c.date)===mk).reduce((s,c)=>s+c.amount,0)); }
+
+/* ---------- GOAL PLANNING (recommendation + pace tracking) ---------- */
+// Month keys for the current month and the n-1 months before it.
+function recentMonthKeys(n){
+  const d=new Date(), out=[];
+  for(let i=0;i<n;i++) out.push(localISO(new Date(d.getFullYear(), d.getMonth()-i, 1)).slice(0,7));
+  return out;
+}
+// Typical monthly income: averaged over the recent months (current + previous 3)
+// that recorded any income. 0 when no income has been entered.
+function monthlyIncome(){
+  const months=recentMonthKeys(4).filter(mk=>monthIncome(mk)>0);
+  if(!months.length) return 0;
+  return months.reduce((s,mk)=>s+monthIncome(mk),0)/months.length;
+}
+// Calendar months of saving from this month up to the target date's month
+// (Nov 2026 → Nov 2027 = 12). Min 1 while the date is still ahead, 0 once it
+// has passed, null when there is no date.
+function monthsLeft(deadline){
+  if(!deadline) return null;
+  if(daysUntil(deadline)<0) return 0;
+  const now=new Date(), d=parseISO(deadline);
+  return Math.max(1, (d.getFullYear()-now.getFullYear())*12 + (d.getMonth()-now.getMonth()));
+}
+function addMonthsISO(iso,n){
+  const d=parseISO(iso), y=d.getFullYear(), m=d.getMonth()+n;
+  return localISO(new Date(y, m, clampDay(y, m, d.getDate())));
+}
+// Saved before the current month began.
+function goalSavedBefore(g){ return g ? cents(goalSaved(g)-goalSavedInMonth(g, monthKey(todayISO()))) : 0; }
+// Amount requested for THIS month: what was still needed when the month began,
+// split evenly over the months left (24,000 over 12 months = 2,000).
+// Rounded up to the cent so the goal is reached on time. 0 when the goal is
+// reached, has no date, or its date has passed.
+function monthlyFor(target, savedBefore, deadline){
+  const remaining=Math.max(0, cents(target-savedBefore));
+  const months=monthsLeft(deadline);
+  if(!(target>0) || remaining<=0 || !months) return 0;
+  return Math.ceil(remaining/months*100)/100;
+}
+// Monthly saving for a goal.
+//   requested = this month's amount (fixed from the start-of-month balance)
+//   monthly   = amount to pay per month from now on. Once something has been
+//               paid this month, it is recalculated: what is still needed is
+//               spread over the months after this one. Paying less than
+//               requested therefore raises the amount for the coming months
+//               (24,000 / 12 = 2,000; pay 1,500 → 22,500 / 11 = 2,045.46).
+function recommendContribution(target, saved, savedBefore, deadline){
+  if(!(target>0)) return {state:"notarget"};
+  const remaining=cents(target-saved);
+  if(remaining<=0) return {state:"done"};
+  const months=monthsLeft(deadline);
+  if(months===null) return {state:"nodate"};
+  if(months===0) return {state:"overdue"};
+  const requested=monthlyFor(target, savedBefore, deadline);
+  const paidNow=cents(saved-savedBefore);
+  const monthly = paidNow>0 ? Math.ceil(remaining/Math.max(1,months-1)*100)/100 : requested;
+  return {state:"ok", months, deadline, requested, paidNow, monthly,
+    underpaid: paidNow>0 && paidNow<requested, income:monthlyIncome()};
+}
+function goalRec(g){ return recommendContribution(g.target, goalSaved(g), goalSavedBefore(g), g.deadline); }
+// This month's requested amount for a goal (what the monthly budget plans for).
+function goalMonthly(g){
+  if(goalSaved(g)>=g.target) return 0; // reached
+  return monthlyFor(g.target, goalSavedBefore(g), g.deadline);
+}
+// Total requested this month across all active goals (optionally excluding one).
+function plannedSavings(excludeId){
+  return cents(state.goals.filter(g=>g.id!==excludeId).reduce((s,g)=>s+goalMonthly(g),0));
+}
+// When the goal effectively started: its creation date or earliest contribution.
+function goalStart(g){
+  const ds=(g.contributions||[]).map(c=>c.date).filter(Boolean);
+  if(g.createdAt) ds.push(g.createdAt);
+  const today=todayISO();
+  const first=ds.length ? ds.sort()[0] : today;
+  return first<today ? first : today; // never in the future (future-dated contributions)
+}
+// Compare actual contributions to a straight-line pace from start to deadline.
+// key: reached | none (no deadline) | ahead | on_track | behind (overdue flag when past due)
+function goalStatus(g){
+  const saved=goalSaved(g);
+  if(g.target>0 && saved>=g.target) return {key:"reached"};
+  if(!g.deadline || !(g.target>0)) return {key:"none"};
+  if(daysUntil(g.deadline)<0) return {key:"behind", overdue:true};
+  const start=parseISO(goalStart(g)).getTime(), end=parseISO(g.deadline).getTime();
+  const now=parseISO(todayISO()).getTime(), span=end-start;
+  const frac=span>0 ? Math.min(1, Math.max(0, (now-start)/span)) : 1;
+  const expected=g.target*frac, diff=saved-expected, tol=g.target*0.05;
+  const key=diff>tol ? "ahead" : (diff<-tol ? "behind" : "on_track");
+  return {key, expected, diff, frac};
+}
+function statusPill(st){
+  if(st.key==="reached")  return `<span class="pill pill-g">${t('reached')}</span>`;
+  if(st.key==="ahead")    return `<span class="pill pill-a">${t('st_ahead')}</span>`;
+  if(st.key==="on_track") return `<span class="pill pill-g">${t('st_on_track')}</span>`;
+  if(st.key==="behind")   return st.overdue ? `<span class="pill pill-r">${t('st_past_due')}</span>`
+                                            : `<span class="pill pill-y">${t('st_behind')}</span>`;
+  return "";
+}
 
 function billStatus(b){
   // returns {state:'paid'|'overdue'|'soon'|'later', days}
@@ -482,7 +585,7 @@ function viewDashboard(){
     const rows = state.goals.map(g=>{
       const saved=goalSaved(g), pct=g.target>0?Math.min(saved/g.target,1):0;
       return `<div style="margin-bottom:12px">
-        <div class="between small"><span class="fw7">${esc(g.name)}</span>
+        <div class="between small"><span class="flex" style="gap:8px;min-width:0"><span class="fw7">${esc(g.name)}</span>${statusPill(goalStatus(g))}</span>
           <span class="tnum muted">${fmt(saved)} / ${fmt(g.target)}</span></div>
         <div class="bar mt8"><div class="bar-fill fill-g" style="width:${(pct*100).toFixed(1)}%"></div></div>
       </div>`;
@@ -690,6 +793,9 @@ function viewBudget(){
     </div>`;
   }).join("");
   const anyCat = state.categories.filter(c=>c.type==="expense").some(c=>state.settings.categoryBudgets[c.id]>0);
+  const planned = plannedSavings(null);
+  const plannedLine = planned>0
+    ? `<div class="small muted mt12 tnum">${t('plus_goal_savings',{x:fmt(planned)})}</div>` : "";
 
   return `
     <div class="between wrap mb16">
@@ -700,11 +806,40 @@ function viewBudget(){
     <div class="card mb16">
       <div class="card-title">${t('overall_budget')} <span class="faint" style="text-transform:none;font-weight:600">${monthLabel(mk)}</span></div>
       ${overallBar}
+      ${plannedLine}
     </div>
     <div class="card">
       <div class="card-title">${t('per_cat_budgets')}</div>
       ${anyCat?catRows:`<div class="empty" style="padding:18px"><div class="muted">${t('no_per_cat')}</div></div>`}
+    </div>
+    ${goalPlanCard(mk)}`;
+}
+
+// Budget page: each active goal's automatic monthly saving, with this
+// month's actual contributions against it.
+function goalPlanCard(mk){
+  if(!state.goals.length) return "";
+  const plans=state.goals.map(g=>({g, m:goalMonthly(g)})).filter(x=>x.m>0);
+  const head=`<div class="card-title">${t('goal_plan_card')} <span class="faint" style="text-transform:none;font-weight:600">${monthLabel(mk)}</span></div>`;
+  if(!plans.length){
+    return `<div class="card mt16">${head}<div class="empty" style="padding:18px"><div class="muted">${t('goal_plan_empty')}</div>
+      <button class="btn btn-sm btn-primary mt12" data-action="nav" data-view="goals">${I.goals} ${t('go_to_goals')}</button></div></div>`;
+  }
+  let totPlan=0, totSaved=0;
+  const rows=plans.map(({g,m})=>{
+    const s=goalSavedInMonth(g,mk), r=s/m;
+    totPlan+=m; totSaved+=s;
+    return `<div style="margin-bottom:18px">
+      <div class="between mb8"><b>${esc(g.name)}</b><span class="tnum fw7">${t('plan_per_month',{x:fmt(m)})}</span></div>
+      <div class="bar"><div class="bar-fill fill-g" style="width:${Math.min(r*100,100).toFixed(1)}%"></div></div>
+      <div class="between small mt8"><span class="tnum muted">${t('saved_this_month',{a:fmt(s),b:fmt(m)})}</span>
+        <b class="tnum ${r>=1?'txt-g':''}">${(r*100).toFixed(0)}%</b></div>
     </div>`;
+  }).join("");
+  return `<div class="card mt16">${head}${rows}
+    <div class="between" style="padding-top:12px;border-top:1px solid var(--border)">
+      <span class="muted small fw7">${t('goal_plan_total')}</span>
+      <span class="tnum fw7">${t('of_amount',{a:fmt(totSaved),b:fmt(totPlan)})}</span></div></div>`;
 }
 
 /* ---------------- BILLS ---------------- */
@@ -826,44 +961,98 @@ function ring(pct,color){
       stroke-dasharray="${c}" stroke-dashoffset="${off}" transform="rotate(-90 42 42)"/>
   </svg>`;
 }
-function viewGoals(){
-  const cards = state.goals.length? state.goals.map((g,i)=>{
-    const saved=goalSaved(g), pct=g.target>0?Math.min(saved/g.target,1):0;
-    const color=PALETTE[i%PALETTE.length];
-    const done=saved>=g.target&&g.target>0;
-    const remain=Math.max(0,g.target-saved);
-    let deadline="";
-    if(g.deadline){
-      const du=daysUntil(g.deadline);
-      deadline=`<div class="small ${du<0&&!done?'txt-r':'faint'}">${du<0?(done?"":t('past_due')):t('n_days_left',{n:du})} · ${fmtDate(g.deadline)}</div>`;
-    }
-    return `<div class="card">
-      <div class="goal-card">
-        <div class="ring-wrap">${ring(pct,done?"var(--green)":color)}<div class="ring-pct">${(pct*100).toFixed(0)}%</div></div>
-        <div style="flex:1;min-width:0">
-          <div class="between"><div class="big fw7">${esc(g.name)}</div>
-            <div class="row-actions">
-              <button class="icon-btn" data-action="edit-goal" data-id="${g.id}" title="${t('edit')}">${I.edit}</button>
-              <button class="icon-btn" data-action="del-goal" data-id="${g.id}" title="${t('delete')}">${I.trash}</button>
-            </div></div>
-          <div class="muted small mt8">${t('of_amount',{a:fmt(saved),b:fmt(g.target)})} ${done?'<span class="pill pill-g">'+t('reached')+'</span>':`· ${t('x_to_go',{x:fmt(remain)})}`}</div>
-          ${deadline}
-          <button class="btn btn-sm btn-primary mt12" data-action="add-contrib" data-id="${g.id}">${I.plus} ${t('add_contribution')}</button>
-        </div>
-      </div>
-      ${(g.contributions&&g.contributions.length)?`<div class="mt16"><div class="small faint fw7 mb8">${t('recent_contributions')}</div>
-        ${g.contributions.slice().reverse().slice(0,4).map(c=>`<div class="between small" style="padding:5px 0;border-bottom:1px solid var(--border)">
-          <span class="muted">${fmtDate(c.date)}</span><span class="tnum fw7 txt-g">+ ${fmt(c.amount)}</span></div>`).join("")}</div>`:""}
-    </div>`;
-  }).join("") : `<div class="card"><div class="empty">${I.goals}<div>${t('no_goals_yet')}</div></div></div>`;
 
+// Body of the automatic monthly saving: amount, how it was calculated
+// (amount still needed ÷ months left), and how it compares to income.
+// Kept short on purpose: the amount to pay each month, and one line saying it
+// is calculated from the user's total income.
+function recBodyHTML(r){
+  const note = r.income>0 ? t('rec_from_income') : t('rec_no_income');
+  // paid less than requested this month → amount was raised; say why in one line
+  const recalc = r.underpaid
+    ? `<div class="small txt-y tnum">${t('rec_recalc',{a:fmt(r.paidNow),b:fmt(r.requested)})}</div>` : "";
+  return `<div class="rec-label">${t('rec_title')}</div>
+    <div class="rec-amt tnum">${t('rec_save_x',{x:fmt(r.monthly)})}</div>
+    ${recalc}<div class="small muted">${note}</div>`;
+}
+
+// Automatic monthly saving block for one goal card.
+function goalPlanHTML(g, done){
+  if(done) return "";
+  const r=goalRec(g);
+  if(r.state==="nodate") return `<div class="small faint mt12">${t('rec_need_date')}</div>`;
+  if(r.state==="overdue") return `<div class="small txt-y mt12">${t('rec_overdue')}</div>`;
+  if(r.state!=="ok") return "";
+  return `<div class="rec-box">${recBodyHTML(r)}</div>`;
+}
+
+function goalCardHTML(g,i){
+  const saved=goalSaved(g), pct=g.target>0?Math.min(saved/g.target,1):0;
+  const color=PALETTE[i%PALETTE.length];
+  const st=goalStatus(g);
+  const done=st.key==="reached";
+  const remain=Math.max(0,g.target-saved);
+  const pctTxt=done?"100":Math.floor(pct*100);
+  let deadline="";
+  if(g.deadline){
+    const du=daysUntil(g.deadline);
+    deadline=`<div class="small mt8 ${du<0&&!done?'txt-r':'faint'}">${du<0?(done?"":t('past_due')+" · "):t('n_days_left',{n:du})+" · "}${fmtDate(g.deadline)}</div>`;
+  }
+  // progress bar colour follows the pace status
+  const fill = done||st.key==="ahead"||st.key==="on_track" ? "var(--green)"
+             : st.key==="behind" ? (st.overdue?"var(--red)":"var(--yellow)") : color;
+  const marker = (st.frac!=null && !done)
+    ? `<span class="pace-mark" style="inset-inline-start:${(st.frac*100).toFixed(1)}%" title="${t('pace_marker')}"></span>` : "";
+  // the status pill already says on track / behind / ahead; only hint when there is no date
+  const stLine = (st.key==="none" && !done) ? t('st_no_date') : "", stCls="faint";
+
+  return `<div class="card">
+    <div class="goal-card">
+      <div class="ring-wrap">${ring(pct,done?"var(--green)":color)}<div class="ring-pct">${pctTxt}%</div></div>
+      <div style="flex:1;min-width:0">
+        <div class="between"><div class="big fw7 goal-name">${esc(g.name)}</div>
+          <div class="row-actions">
+            <button class="icon-btn" data-action="edit-goal" data-id="${g.id}" title="${t('edit')}">${I.edit}</button>
+            <button class="icon-btn" data-action="del-goal" data-id="${g.id}" title="${t('delete')}">${I.trash}</button>
+          </div></div>
+        ${statusPill(st)?`<div class="mt8">${statusPill(st)}</div>`:""}
+        ${deadline}
+      </div>
+    </div>
+    <div class="goal-progress">
+      <div class="between small"><span class="muted tnum">${t('of_amount',{a:fmt(saved),b:fmt(g.target)})}</span>
+        <b class="tnum">${pctTxt}%</b></div>
+      <div class="bar goal-bar mt8"><div class="bar-fill" style="width:${(pct*100).toFixed(1)}%;background:${fill}"></div>${marker}</div>
+      ${stLine?`<div class="small mt8 ${stCls}">${stLine}</div>`:""}
+      <div class="goal-stats">
+        <div class="goal-stat" title="${fmt(saved)}"><div class="lbl">${t('goal_contributed')}</div><div class="v txt-g">${fmtShort(saved)}</div></div>
+        <div class="goal-stat" title="${fmt(remain)}"><div class="lbl">${t('goal_remaining')}</div><div class="v">${fmtShort(remain)}</div></div>
+        <div class="goal-stat"><div class="lbl">${t('goal_completed')}</div><div class="v">${pctTxt}%</div></div>
+      </div>
+    </div>
+    ${goalPlanHTML(g, done)}
+    <button class="btn btn-sm btn-primary mt12" data-action="add-contrib" data-id="${g.id}">${I.plus} ${t('add_contribution')}</button>
+    ${(g.contributions&&g.contributions.length)?`<div class="mt16"><div class="small faint fw7 mb8">${t('recent_contributions')}</div>
+      ${g.contributions.slice().reverse().slice(0,4).map(c=>`<div class="between small" style="padding:5px 0;border-bottom:1px solid var(--border)">
+        <span class="muted">${fmtDate(c.date)}</span><span class="tnum fw7 txt-g">+ ${fmt(c.amount)}</span></div>`).join("")}</div>`:""}
+  </div>`;
+}
+
+function viewGoals(){
+  const cards = state.goals.length? state.goals.map(goalCardHTML).join("")
+    : `<div class="card"><div class="empty">${I.goals}<div>${t('no_goals_yet')}</div></div></div>`;
+  const planned=plannedSavings(null);
   return `
     <div class="between wrap mb16">
-      <div class="flex"><span class="muted small">${t('total_saved_goals')}</span>
-        <b class="big txt-g tnum">${fmt(totalSaved())}</b></div>
+      <div class="flex wrap" style="gap:6px 18px">
+        <div class="flex"><span class="muted small">${t('total_saved_goals')}</span>
+          <b class="big txt-g tnum">${fmt(totalSaved())}</b></div>
+        ${planned>0?`<div class="flex"><span class="muted small">${t('goal_plan_total')}</span>
+          <b class="tnum">${t('plan_per_month',{x:fmt(planned)})}</b></div>`:""}
+      </div>
       <button class="btn btn-primary" data-action="add-goal">${I.plus} ${t('new_goal')}</button>
     </div>
-    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(320px,1fr))">${cards}</div>`;
+    <div class="grid goals-grid">${cards}</div>`;
 }
 
 /* ============================================================
@@ -1004,12 +1193,37 @@ function goalModal(g){
       <div class="field"><label>${t('goal_name')}</label><input id="g-name" class="input" type="text" maxlength="60" value="${g?esc(g.name):''}" placeholder="${t('goal_name_ph')}" required></div>
       <div class="row2">
         <div class="field"><label>${t('target_amount_cur',{c:CONFIG.currency})}</label><input id="g-target" class="input" type="number" min="0" step="0.01" value="${g?g.target:''}" required></div>
-        <div class="field"><label>${t('deadline_optional')}</label><input id="g-deadline" class="input" type="date" value="${g&&g.deadline?g.deadline:''}"></div>
+        <div class="field"><label>${t('target_date')}</label><input id="g-deadline" class="input" type="date" value="${g&&g.deadline?g.deadline:addMonthsISO(todayISO(),12)}" required></div>
       </div>
+      <div id="g-rec"></div>
     </div>
     <div class="modal-foot"><button type="button" class="btn" data-action="close">${t('cancel')}</button>
       <button type="submit" class="btn btn-primary">${editing?t('save'):t('create')}</button></div>
   </form>`);
+  renderGoalModalRec();
+}
+// Live suggestion inside the goal modal, recalculated as target/date change.
+function renderGoalModalRec(){
+  const box=document.getElementById("g-rec"); if(!box) return;
+  const form=box.closest("form"), id=form?form.dataset.id:"";
+  const g=id?state.goals.find(x=>x.id===id):null;
+  const target=getNum("g-target"), deadline=val("g-deadline");
+  const r=recommendContribution(isNaN(target)?0:target, g?goalSaved(g):0, goalSavedBefore(g), deadline||null);
+  let html;
+  if(r.state==="ok"){
+    html=`<div class="rec-box rec-box-modal">${recBodyHTML(r)}</div>`;
+  }
+  else if(r.state==="overdue") html=`<div class="rec-hint txt-y">${t('rec_overdue')}</div>`;
+  else if(r.state==="done") html=`<div class="rec-hint txt-g">${t('rec_already_done')}</div>`;
+  else html=`<div class="rec-hint faint">${t('rec_enter_target')}</div>`;
+  box.innerHTML=html;
+}
+// Suggested contribution: what is left of this month's request, otherwise the
+// (possibly recalculated) monthly amount.
+function contribPrefill(g){
+  const r=goalRec(g);
+  if(r.state!=="ok") return 0;
+  return r.underpaid ? cents(r.requested-r.paidNow) : r.monthly;
 }
 function contribModal(g){
   showModal(`<form class="modal" data-action="save-contrib" data-id="${g.id}">
@@ -1017,7 +1231,7 @@ function contribModal(g){
     <div class="modal-body">
       <div class="muted small mb12">${t('saved_so_far',{a:fmt(goalSaved(g)),b:fmt(g.target)})}</div>
       <div class="row2">
-        <div class="field"><label>${t('amount_cur',{c:CONFIG.currency})}</label><input id="ct-amount" class="input" type="number" min="0" step="0.01" required autofocus></div>
+        <div class="field"><label>${t('amount_cur',{c:CONFIG.currency})}</label><input id="ct-amount" class="input" type="number" min="0" step="0.01" value="${contribPrefill(g)||''}" required autofocus></div>
         <div class="field"><label>${t('date')}</label><input id="ct-date" class="input" type="date" value="${todayISO()}" required></div>
       </div>
     </div>
@@ -1127,6 +1341,13 @@ document.addEventListener("click",e=>{
   if(a==="edit-goal"){ goalModal(state.goals.find(g=>g.id===id)); return; }
   if(a==="del-goal"){ if(confirm(t("c_del_goal"))){ state.goals=state.goals.filter(g=>g.id!==id); commit(); toast(t("t_goal_deleted")); } return; }
   if(a==="add-contrib"){ contribModal(state.goals.find(g=>g.id===id)); return; }
+
+});
+
+/* live recalculation of the goal modal's suggestion */
+document.addEventListener("input",e=>{
+  const tid=e.target&&e.target.id;
+  if(tid==="g-target"||tid==="g-deadline") renderGoalModalRec();
 });
 
 /* form submits */
@@ -1180,9 +1401,21 @@ document.addEventListener("submit",e=>{
   if(a==="save-goal"){
     const target=getNum("g-target");
     if(isNaN(target)||target<=0){ toast(t("t_enter_target")); return; }
-    const obj={ name:val("g-name").trim(), target, deadline:val("g-deadline")||null };
-    if(id){ const g=state.goals.find(g=>g.id===id); Object.assign(g,obj); toast(t("t_goal_updated")); }
-    else { obj.id=uid("g"); obj.contributions=[]; state.goals.push(obj); toast(t("t_goal_created")); }
+    const deadline=val("g-deadline");
+    if(!deadline){ toast(t("t_enter_date")); return; }
+    // The monthly saving is never entered: it is calculated from target and date.
+    const obj={ name:val("g-name").trim(), target, deadline };
+    if(id){
+      const g=state.goals.find(g=>g.id===id);
+      if(!g.createdAt) g.createdAt=goalStart(g);
+      delete g.monthly; delete g.recDismissed; // drop fields from the old manual plan
+      Object.assign(g,obj);
+      toast(t("t_goal_updated"));
+    }
+    else {
+      obj.id=uid("g"); obj.contributions=[]; obj.createdAt=todayISO();
+      state.goals.push(obj); toast(t("t_goal_created"));
+    }
     closeModal(); commit(); return;
   }
 
@@ -1192,7 +1425,11 @@ document.addEventListener("submit",e=>{
     const g=state.goals.find(g=>g.id===id);
     g.contributions=g.contributions||[];
     g.contributions.push({ id:uid("ct"), amount, date:val("ct-date") });
-    closeModal(); commit(); toast(t("t_contrib_added")); return;
+    closeModal(); commit();
+    const r=goalRec(g);
+    // paid less than this month's request → tell the user the new monthly amount
+    toast(r.state==="ok" && r.underpaid ? t("t_recalc",{x:fmt(r.monthly)}) : t("t_contrib_added"));
+    return;
   }
 
   if(a==="save-budgets"){

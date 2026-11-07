@@ -1,7 +1,7 @@
 "use strict";
 
 const express = require("express");
-const { pool } = require("./db");
+const { getStore } = require("./store");
 const { requireAuth } = require("./auth");
 const { defaultData } = require("./seed");
 
@@ -40,22 +40,14 @@ router.use(requireAuth);
 // GET /api/data — return the logged-in user's finance state.
 router.get("/", async (req, res) => {
   try {
-    const [rows] = await pool.query(
-      "SELECT state FROM budgets WHERE user_id = ?",
-      [req.session.userId]
-    );
-    if (rows.length === 0) {
+    const stored = await getStore().getBudget(req.session.userId);
+    if (!stored) {
       // Self-heal: a user with no budget row gets fresh defaults.
       const state = defaultData();
-      await pool.query(
-        "INSERT IGNORE INTO budgets (user_id, state) VALUES (?, ?)",
-        [req.session.userId, JSON.stringify(state)]
-      );
+      await getStore().insertBudgetIfMissing(req.session.userId, state);
       return res.json(state);
     }
-    // MySQL returns JSON columns as objects; MariaDB returns them as strings.
-    const raw = rows[0].state;
-    return res.json(typeof raw === "string" ? JSON.parse(raw) : raw);
+    return res.json(stored);
   } catch (err) {
     console.error("GET /api/data error:", err);
     return res.status(500).json({ error: "Could not load your data." });
@@ -77,13 +69,8 @@ router.put("/", async (req, res) => {
     // could ever wipe a user (e.g. a save firing before their data finished
     // loading). Deploys never reach here — this guards the data itself.
     if (looksLikeFreshSeed(state)) {
-      const [rows] = await pool.query(
-        "SELECT state FROM budgets WHERE user_id = ?",
-        [req.session.userId]
-      );
-      if (rows.length > 0) {
-        const raw = rows[0].state;
-        const existing = typeof raw === "string" ? JSON.parse(raw) : raw;
+      const existing = await getStore().getBudget(req.session.userId);
+      if (existing) {
         if (hasRealData(existing)) {
           console.warn(
             "PUT /api/data: refused to overwrite existing data with fresh defaults for user",
@@ -95,12 +82,7 @@ router.put("/", async (req, res) => {
       }
     }
 
-    await pool.query(
-      `INSERT INTO budgets (user_id, state, updated_at)
-       VALUES (?, ?, NOW())
-       ON DUPLICATE KEY UPDATE state = VALUES(state), updated_at = NOW()`,
-      [req.session.userId, JSON.stringify(state)]
-    );
+    await getStore().saveBudget(req.session.userId, state);
     return res.json({ ok: true });
   } catch (err) {
     console.error("PUT /api/data error:", err);

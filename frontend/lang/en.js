@@ -70,5 +70,26 @@ window.LANG_EN = {
     c_del_cat:"Delete category “{name}”?", bill_prefix:"Bill: ",
     reset_month:"Reset this month", contact_me:"Contact me:",
     c_reset_month:"Delete ALL data for {month}? Transactions, goal contributions, and bill payments this month will be permanently removed. This can’t be undone.",
-    t_month_reset:"{month} data reset"
+    t_month_reset:"{month} data reset",
+    // goal progress tracking
+    goal_contributed:"Contributed", goal_remaining:"Remaining", goal_completed:"Completed",
+    st_ahead:"Ahead of schedule", st_on_track:"On track", st_behind:"Behind schedule", st_past_due:"Past due",
+    st_no_date:"Add a target date to track whether you're on schedule.",
+    pace_marker:"Where you should be today",
+    // goal contribution recommendation
+    rec_title:"Monthly saving", rec_save_x:"Save {x} / month",
+    rec_from_income:"Calculated from your total income.",
+    rec_recalc:"Recalculated: you saved {a} of {b} this month.",
+    t_recalc:"Saved less than requested — new monthly amount: {x}",
+    rec_no_income:"Add your income so this is calculated from your total income.",
+    rec_need_date:"Set a target date so the monthly saving can be calculated.",
+    rec_enter_target:"Enter the target amount and date to calculate the monthly saving.",
+    rec_overdue:"The target date has passed — set a new date to recalculate the monthly saving.",
+    rec_already_done:"You've already saved enough for this target.",
+    target_date:"Target date", t_enter_date:"Pick a target date",
+    plan_per_month:"{x} / month",
+    goal_plan_card:"Goal savings plan", goal_plan_total:"Planned for goals",
+    goal_plan_empty:"No active goals with a target date yet. Add one on the Goals page.",
+    go_to_goals:"Go to Goals", saved_this_month:"{a} of {b} saved",
+    plus_goal_savings:"+ {x} / month planned for your goals"
 };

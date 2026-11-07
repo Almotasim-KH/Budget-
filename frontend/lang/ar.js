@@ -70,5 +70,26 @@ window.LANG_AR = {
     c_del_cat:"حذف الفئة «{name}»؟", bill_prefix:"فاتورة: ",
     reset_month:"إعادة تعيين هذا الشهر", contact_me:"تواصل معي:",
     c_reset_month:"حذف كل بيانات {month}؟ ستُحذف نهائيًا معاملات هذا الشهر ومساهمات الأهداف ومدفوعات الفواتير. لا يمكن التراجع عن هذا.",
-    t_month_reset:"تمت إعادة تعيين بيانات {month}"
+    t_month_reset:"تمت إعادة تعيين بيانات {month}",
+    // goal progress tracking
+    goal_contributed:"المساهمات", goal_remaining:"المتبقي", goal_completed:"المُنجز",
+    st_ahead:"متقدّم على الخطة", st_on_track:"على المسار", st_behind:"متأخر عن الخطة", st_past_due:"تجاوز الموعد",
+    st_no_date:"أضف تاريخًا مستهدفًا لمعرفة إن كنت على المسار.",
+    pace_marker:"أين يجب أن تكون اليوم",
+    // goal contribution recommendation
+    rec_title:"الادخار الشهري", rec_save_x:"ادّخر {x} شهريًا",
+    rec_from_income:"محسوب من إجمالي دخلك.",
+    rec_recalc:"أُعيد الحساب: ادّخرت {a} من {b} هذا الشهر.",
+    t_recalc:"ادّخرت أقل من المطلوب — المبلغ الشهري الجديد: {x}",
+    rec_no_income:"أضف دخلك ليُحسب هذا من إجمالي دخلك.",
+    rec_need_date:"حدّد تاريخًا مستهدفًا ليُحسب الادخار الشهري.",
+    rec_enter_target:"أدخل المبلغ المستهدف والتاريخ لحساب الادخار الشهري.",
+    rec_overdue:"مضى التاريخ المستهدف — حدّد تاريخًا جديدًا لإعادة حساب الادخار الشهري.",
+    rec_already_done:"ادّخرت ما يكفي لهذا الهدف بالفعل.",
+    target_date:"التاريخ المستهدف", t_enter_date:"اختر تاريخًا مستهدفًا",
+    plan_per_month:"{x} شهريًا",
+    goal_plan_card:"خطة ادخار الأهداف", goal_plan_total:"المخطط للأهداف",
+    goal_plan_empty:"لا أهداف نشطة بتاريخ مستهدف بعد. أضف هدفًا في صفحة الأهداف.",
+    go_to_goals:"الذهاب إلى الأهداف", saved_this_month:"ادُّخر {a} من {b}",
+    plus_goal_savings:"+ {x} شهريًا مخطط لأهدافك"
 };

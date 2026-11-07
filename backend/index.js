@@ -6,7 +6,6 @@ require("dotenv").config();
 // committed .env sets NODE_ENV=production for the live server.
 if (process.argv.includes("--dev")) process.env.NODE_ENV = "development";
 
-const { initSchema } = require("./db");
 const { buildApp } = require("./app");
 
 const PORT = process.env.PORT || 3000;
@@ -20,12 +19,13 @@ async function start() {
   });
 
   if (!isProd) {
-    console.log("Dev mode: in-memory sessions, MySQL not required (guest mode only).");
+    console.log("Dev mode: accounts and sessions kept in memory (MySQL not needed; reset on restart).");
     return;
   }
 
   try {
-    await initSchema();
+    // Loaded lazily so dev mode never touches MySQL.
+    await require("./db").initSchema();
     console.log("Schema ready.");
   } catch (err) {
     console.error("initSchema failed:", err.message);
