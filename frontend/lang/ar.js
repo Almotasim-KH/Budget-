@@ -27,7 +27,7 @@ window.LANG_AR = {
     savings_goals:"أهداف الادخار", saved_total:"إجمالي المدخر {x}",
     good_morning:"صباح الخير", good_afternoon:"طاب يومك", good_evening:"مساء الخير",
     heres_your_money:"إليك أموالك، {m}", net:"الصافي", add_transaction:"إضافة معاملة",
-    add_expense:"إضافة مصروف", back:"رجوع", t_pick_category:"اختر فئة.",
+    yesterday:"أمس", all:"الكل", add_expense:"إضافة مصروف", back:"رجوع", t_pick_category:"اختر فئة.",
     budget_snapshot:"نظرة على الميزانية", left_to_spend:"متبقٍ من {x}", spent_this_month:"أُنفق هذا الشهر",
     set_budgets:"تحديد الميزانيات", snap_empty:"حدّد الميزانيات لرؤية إنفاقك بلمحة.",
     snap_no_cats:"لم يتم تحديد ميزانيات للفئات بعد.",

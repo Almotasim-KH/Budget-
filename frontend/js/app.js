@@ -19,7 +19,10 @@ function t(k, p){
   if(p) for(const key in p) s = s.split("{"+key+"}").join(p[key]);
   return s;
 }
-function dateLocale(){ return isRTL() ? "ar-u-nu-latn" : "en-GB"; }
+// Pinned to the Gregorian calendar: some phones resolve plain "ar" to a regional
+// locale whose default calendar is Hijri, which made month names and weekday
+// labels disagree with the (Gregorian) day numbers in the grid.
+function dateLocale(){ return isRTL() ? "ar-u-ca-gregory-nu-latn" : "en-GB-u-ca-gregory"; }
 function applyLang(){
   const L = curLang();
   document.documentElement.lang = L;
@@ -41,6 +44,7 @@ function applyStaticLang(){
   const gl=document.getElementById("auth-guest-link"); if(gl) gl.textContent=t("continue_guest");
   const rb=document.getElementById("reset-month-btn"); if(rb) rb.textContent=t("reset_month");
   const cm=document.getElementById("contact-label"); if(cm) cm.textContent=t("contact_me");
+  const fab=document.getElementById("fab-add"); if(fab) fab.setAttribute("aria-label",t("add_expense"));
   renderThemeIcons();
   applyAuthLang();
 }
@@ -111,7 +115,8 @@ let ui = {
   view:"dashboard",
   dashMonth: monthKey(todayISO()),
   budgetMonth: monthKey(todayISO()),
-  txMonth:"all", txCat:"all", txType:"all",
+  txMonth: monthKey(todayISO()), // a "YYYY-MM" key, or "all"
+  txFilter:"all",                // "all" | "income" | an expense category id
   qaCat:null,
   calY: new Date().getFullYear(), calM: new Date().getMonth()
 };
@@ -214,16 +219,16 @@ function catName(c){ if(!c) return ""; const k="cat_"+c.id, tr=t(k); return tr==
 function ratioClass(r){ return r<0.75?"g":(r<=1?"y":"r"); }
 
 // Append a same-day expense from the quick-entry surfaces. Returns true on success.
-function quickAddTx(amount, categoryId){
+function quickAddTx(amount, categoryId, note){
   if(isNaN(amount)||amount<=0){ toast(t("t_enter_amount")); return false; }
   if(!categoryId){ toast(t("t_pick_category")); return false; }
-  state.transactions.push({ id:uid("t"), type:"expense", amount, categoryId, date:todayISO(), note:"" });
+  state.transactions.push({ id:uid("t"), type:"expense", amount, categoryId, date:todayISO(), note:(note||"").trim() });
   toast(t("t_tx_added")); commit(); return true;
 }
 // Read the Quick-Add Bar inputs, add the transaction, and refocus the amount
 // field so the user can keep entering. Shared by the click and Enter handlers.
 function submitQuickAdd(){
-  if(quickAddTx(getNum("qa-amount"), val("qa-cat"))){
+  if(quickAddTx(getNum("qa-amount"), val("qa-cat"), val("qa-note"))){
     const i=document.getElementById("qa-amount"); if(i) i.focus();
   }
 }
@@ -448,6 +453,8 @@ function render(){
   else if(ui.view==="goals") v.innerHTML = viewGoals();
 
   if(ui.view==="dashboard") mountDashFX(); else stopDashFX();
+  // The dashboard is for income only, so the floating "add expense" button hides there.
+  const fab=document.getElementById("fab-add"); if(fab) fab.hidden = ui.view==="dashboard";
 }
 
 /* ---------------- QUICK ADD ---------------- */
@@ -457,34 +464,60 @@ function quickAddBar(){
   const opts=cats.map(c=>`<option value="${c.id}"${c.id===ui.qaCat?" selected":""}>${esc(catName(c))}</option>`).join("");
   return `<div class="qadd qadd-desktop">
       <span class="qadd-cur">${CONFIG.currency}</span>
-      <input id="qa-amount" class="input qadd-amt" type="number" min="0" step="0.01" inputmode="decimal"
+      <input id="qa-amount" class="input qadd-amt" type="text" inputmode="decimal"
         placeholder="0.00" autocomplete="off">
       <select id="qa-cat" class="input qadd-cat" data-action="qa-cat">${opts}</select>
+      <input id="qa-note" class="input qadd-note" type="text" maxlength="120" autocomplete="off"
+        placeholder="${t('note_optional')}">
       <button class="btn btn-primary" data-action="qadd">${I.plus} ${t('add')}</button>
     </div>
-    <button class="btn btn-primary qadd-mobile" data-action="qadd-mobile">${I.plus} ${t('add_expense')}</button>`;
+    <button class="btn btn-primary qadd-mobile" data-action="add-expense">${I.plus} ${t('add_expense')}</button>`;
 }
-function quickGridModal(){
-  const tiles=state.categories.filter(c=>c.type==="expense").map(c=>
-    `<button type="button" class="qtile" style="background:${c.color}" data-action="qgrid-pick" data-id="${c.id}">
-       <span class="qtile-dot"></span>${esc(catName(c))}</button>`).join("");
-  showModal(`<div class="modal">
-    <div class="modal-head"><h2>${t('add_expense')}</h2><button class="icon-btn" data-action="close">${I.x}</button></div>
-    <div class="modal-body"><div class="qgrid">${tiles}</div></div></div>`);
-}
-function quickAmountModal(catId){
-  const c=catById(catId)||{name:t('uncategorized'),color:"#637385"};
-  showModal(`<form class="modal" data-action="save-qadd" data-id="${catId}">
-    <div class="modal-head"><h2><span class="dot" style="background:${c.color}"></span> ${esc(catName(c))}</h2>
-      <button type="button" class="icon-btn" data-action="close">${I.x}</button></div>
+
+/* One-screen entry sheet, used to add an expense, add income, and edit either.
+   Everything sits on a single screen in the order it is filled in: amount
+   (focused, with the Add button beside it so it stays above the phone
+   keyboard), category chips, then the optional note and date. The type is
+   fixed by how the sheet was opened, so there is no expense/income switch. */
+function entrySheet(o){
+  o=o||{};
+  const tx=o.tx||null, type=tx?tx.type:(o.type||"expense");
+  const cats=state.categories.filter(c=>c.type===type);
+  let sel=tx?tx.categoryId:(type==="expense"?ui.qaCat:null);
+  if(!cats.some(c=>c.id===sel)) sel=cats[0]?cats[0].id:"";
+  const date=tx?tx.date:todayISO();
+  const chips=cats.map(c=>`<button type="button" class="chip cat-chip${c.id===sel?" on":""}" style="--c:${esc(c.color)}"
+      data-action="en-cat" data-id="${c.id}" aria-pressed="${c.id===sel}"><span class="dot"></span>${esc(catName(c))}</button>`).join("");
+  const title=tx?`${t('edit')} ${t('transaction')}`:(type==="income"?t('add_income'):t('add_expense'));
+  showModal(`<form class="modal entry" data-action="save-entry" data-id="${tx?tx.id:""}" novalidate>
+    <div class="modal-head"><h2>${title}</h2><button type="button" class="icon-btn" data-action="close">${I.x}</button></div>
     <div class="modal-body">
-      <div class="field"><label>${t('amount_cur',{c:CONFIG.currency})}</label>
-        <input id="qa-m-amount" class="input" type="number" min="0" step="0.01" inputmode="decimal" required autofocus></div>
+      <input type="hidden" id="en-type" value="${type}">
+      <input type="hidden" id="en-cat" value="${sel}">
+      <div class="entry-amt">
+        <label class="entry-amt-box" for="en-amount"><span class="entry-cur">${CONFIG.currency}</span>
+          <input id="en-amount" class="entry-amt-input" type="text" inputmode="decimal" autocomplete="off"
+            enterkeyhint="done" placeholder="0.00" value="${tx?tx.amount:""}" autofocus></label>
+        <button type="submit" class="btn btn-primary entry-go">${tx?t('save'):I.plus+" "+t('add')}</button>
+      </div>
+      ${type==="income"?"":`${cats.length?`<div class="chips entry-cats">${chips}</div>`:""}
+      <input id="en-note" class="input" type="text" maxlength="120" autocomplete="off" enterkeyhint="done"
+        value="${tx?esc(tx.note||""):""}" placeholder="${t('note_optional')}" aria-label="${t('note_optional')}">`}
+      <div class="entry-date">
+        <button type="button" class="chip" data-action="en-day" data-day="0">${t('today_btn')}</button>
+        <button type="button" class="chip" data-action="en-day" data-day="-1">${t('yesterday')}</button>
+        <input id="en-date" class="input" type="date" value="${date}" data-action="en-date" aria-label="${t('date')}">
+      </div>
     </div>
-    <div class="modal-foot">
-      <button type="button" class="btn" data-action="qadd-mobile">${t('back')}</button>
-      <button type="submit" class="btn btn-primary">${I.plus} ${t('add')}</button>
-    </div></form>`);
+  </form>`);
+  syncEntryDayChips();
+}
+function dayOffsetISO(n){ const d=new Date(); return localISO(new Date(d.getFullYear(),d.getMonth(),d.getDate()+n)); }
+// Light up the Today / Yesterday chip that matches the date field.
+function syncEntryDayChips(){
+  const v=val("en-date");
+  document.querySelectorAll('[data-action="en-day"]').forEach(b=>
+    b.classList.toggle("on", dayOffsetISO(Number(b.dataset.day))===v));
 }
 
 /* ---------------- BUDGET SNAPSHOT ---------------- */
@@ -683,7 +716,7 @@ function barChart(){
     const yb=H-22;
     bars+=`<rect x="${x0-bw-gap/2}" y="${yb-ih}" width="${bw}" height="${Math.max(0,ih)}" rx="3" fill="var(--green)"/>`;
     bars+=`<rect x="${x0+gap/2}" y="${yb-eh}" width="${bw}" height="${Math.max(0,eh)}" rx="3" fill="var(--red)"/>`;
-    const lbl=new Date(r.mk+"-01").toLocaleDateString(dateLocale(),{month:"short"});
+    const lbl=parseISO(r.mk+"-01").toLocaleDateString(dateLocale(),{month:"short"}); // local, not UTC
     bars+=`<text x="${x0}" y="${H-6}" text-anchor="middle" font-size="11" fill="var(--text-faint)">${lbl}</text>`;
   });
   const anyData = rows.some(r=>r.inc||r.exp);
@@ -698,24 +731,34 @@ function barChart(){
 }
 
 /* ---------------- TRANSACTIONS ---------------- */
-function availableMonths(){
-  const set=new Set(state.transactions.map(t=>monthKey(t.date)));
-  return [...set].sort().reverse();
-}
+function shiftMonth(mk,dir){ const [y,m]=mk.split("-").map(Number); return localISO(new Date(y,m-1+dir,1)).slice(0,7); }
+/* Filtering is two taps at most: step the month with the arrows (or switch to
+   all months), then tap one chip. Chips are built only from what the chosen
+   period actually contains, so every chip leads to a non-empty list. */
 function viewTransactions(){
-  let list=[...state.transactions];
-  if(ui.txMonth!=="all") list=list.filter(t=>monthKey(t.date)===ui.txMonth);
-  if(ui.txType!=="all") list=list.filter(t=>t.type===ui.txType);
-  if(ui.txCat!=="all") list=list.filter(t=>t.categoryId===ui.txCat);
-  list.sort((a,b)=>b.date.localeCompare(a.date)||b.id.localeCompare(a.id));
+  const nowMk=monthKey(todayISO());
+  const allMonths=ui.txMonth==="all";
+  const period=allMonths?[...state.transactions]:state.transactions.filter(x=>monthKey(x.date)===ui.txMonth);
+
+  const usedCats=new Set(period.filter(x=>x.type==="expense").map(x=>x.categoryId));
+  const chipCats=state.categories.filter(c=>c.type==="expense"&&usedCats.has(c.id));
+  const hasIncome=period.some(x=>x.type==="income");
+  // A filter left over from another month that has nothing here falls back to All.
+  if(ui.txFilter==="income" ? !hasIncome : (ui.txFilter!=="all"&&!chipCats.some(c=>c.id===ui.txFilter))) ui.txFilter="all";
+
+  let list=period;
+  if(ui.txFilter==="income") list=period.filter(x=>x.type==="income");
+  else if(ui.txFilter!=="all") list=period.filter(x=>x.type==="expense"&&x.categoryId===ui.txFilter);
+  list=[...list].sort((a,b)=>b.date.localeCompare(a.date)||b.id.localeCompare(a.id));
 
   const inc=list.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0);
   const exp=list.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0);
 
-  const monthOpts = `<option value="all"${ui.txMonth==="all"?" selected":""}>${t('all_months')}</option>`+
-    availableMonths().map(m=>`<option value="${m}"${ui.txMonth===m?" selected":""}>${monthLabel(m)}</option>`).join("");
-  const catOpts = `<option value="all"${ui.txCat==="all"?" selected":""}>${t('all_categories')}</option>`+
-    state.categories.map(c=>`<option value="${c.id}"${ui.txCat===c.id?" selected":""}>${esc(catName(c))}</option>`).join("");
+  const chip=(key,label,color)=>`<button type="button" class="chip${color?" cat-chip":""}${ui.txFilter===key?" on":""}"
+      ${color?`style="--c:${esc(color)}"`:""} data-action="tx-filter" data-id="${key}" aria-pressed="${ui.txFilter===key}">${color?'<span class="dot"></span>':""}${label}</button>`;
+  const chips = (chipCats.length+(hasIncome?1:0))>1
+    ? `<div class="chips mb16">${chip("all",t('all'))}${chipCats.map(c=>chip(c.id,esc(catName(c)),c.color)).join("")}${hasIncome?chip("income",t('income'),"var(--green)"):""}</div>`
+    : "";
 
   const rows = list.length? list.map(tx=>{
     const c=catById(tx.categoryId)||{name:t('uncategorized'),color:"#637385"};
@@ -738,25 +781,20 @@ function viewTransactions(){
 
   return `
     ${quickAddBar()}
-    <div class="between wrap mb16">
-      <div class="flex wrap">
-        <select class="input" style="width:auto" data-action="tx-month">${monthOpts}</select>
-        <select class="input" style="width:auto" data-action="tx-cat">${catOpts}</select>
-        <select class="input" style="width:auto" data-action="tx-type">
-          <option value="all"${ui.txType==="all"?" selected":""}>${t('all_types')}</option>
-          <option value="income"${ui.txType==="income"?" selected":""}>${t('income')}</option>
-          <option value="expense"${ui.txType==="expense"?" selected":""}>${t('expense')}</option>
-        </select>
+    <div class="tx-bar">
+      <div class="month-step">
+        <button class="icon-btn" data-action="tx-month-prev" aria-label="‹">${isRTL()?'›':'‹'}</button>
+        <span class="month-step-lbl">${allMonths?t('all_months'):monthLabel(ui.txMonth)}</span>
+        <button class="icon-btn" data-action="tx-month-next" aria-label="›"${!allMonths&&ui.txMonth>=nowMk?" disabled":""}>${isRTL()?'‹':'›'}</button>
       </div>
-      <div class="flex">
-        <button class="btn btn-sm" data-action="manage-cats">${t('categories')}</button>
-      </div>
+      <button type="button" class="chip${allMonths?" on":""}" data-action="tx-month-all" aria-pressed="${allMonths}">${t('all_months')}</button>
     </div>
-    <div class="flex wrap mb16" style="gap:18px">
-      <span class="small muted">${t('income')} <b class="txt-g tnum">${fmt(inc)}</b></span>
-      <span class="small muted">${t('expenses')} <b class="txt-r tnum">${fmt(exp)}</b></span>
-      <span class="small muted">${t('net')} <b class="tnum ${inc-exp>=0?'txt-g':'txt-r'}">${fmt(inc-exp)}</b></span>
+    ${chips}
+    <div class="flex wrap mb16" style="gap:6px 18px">
+      ${ui.txFilter!=="income"?`<span class="small muted">${t('expenses')} <b class="txt-r tnum">${fmt(exp)}</b></span>`:""}
+      ${inc>0?`<span class="small muted">${t('income')} <b class="txt-g tnum">${fmt(inc)}</b></span>`:""}
       <span class="small faint">${t('items_count',{n:list.length})}</span>
+      <button class="btn btn-sm tx-bar-end" data-action="manage-cats">${t('categories')}</button>
     </div>
     <div class="card">${rows}</div>`;
 }
@@ -844,20 +882,27 @@ function goalPlanCard(mk){
 
 /* ---------------- BILLS ---------------- */
 function occurrencesInMonth(b,y,m){
-  const monthStart=new Date(y,m,1), monthEnd=new Date(y,m+1,0);
-  const due=parseISO(b.dueDate);
+  // Each occurrence is worked out directly from the bill's own day, never by
+  // stepping month to month: stepping through a short month used to pull a bill
+  // due on the 29th–31st back to the 28th and leave it there for good.
+  const due=parseISO(b.dueDate), last=new Date(y,m+1,0).getDate();
   const res=[];
-  if(b.recurring==="none"){
-    if(due>=monthStart&&due<=monthEnd) res.push(localISO(due));
+  if(b.recurring==="weekly"){
+    for(let d=1;d<=last;d++){ const c=new Date(y,m,d); if(c.getDay()===due.getDay()) res.push(localISO(c)); }
     return res;
   }
-  let cur=new Date(due),g=0;
-  while(cur>monthEnd && g<800){ cur=stepDate(cur,b.recurring,-1); g++; }
-  while(cur>=monthStart && g<800){ cur=stepDate(cur,b.recurring,-1); g++; }
-  g=0;
-  while(cur<=monthEnd && g<800){ if(cur>=monthStart) res.push(localISO(cur)); cur=stepDate(cur,b.recurring,1); g++; }
+  const day=billDay(b);
+  if(b.recurring==="monthly"){ res.push(localISO(new Date(y,m,clampDay(y,m,day)))); return res; }
+  if(b.recurring==="yearly"){
+    if(m===due.getMonth()) res.push(localISO(new Date(y,m,clampDay(y,m,day))));
+    return res;
+  }
+  if(due.getFullYear()===y&&due.getMonth()===m) res.push(localISO(due));
   return res;
 }
+// Day of the month a bill is really due on (e.g. 31), kept apart from the next
+// due date, which may have been clamped to a shorter month (e.g. 28 Feb).
+function billDay(b){ return b.anchorDay||parseISO(b.dueDate).getDate(); }
 function viewBills(){
   const y=ui.calY,m=ui.calM;
   // reminders
@@ -877,8 +922,11 @@ function viewBills(){
   const first=new Date(y,m,1).getDay();
   const days=new Date(y,m+1,0).getDate();
   const todayStr=todayISO();
-  const DOW = isRTL()?["أحد","إثن","ثلا","أرب","خمي","جمع","سبت"]:["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
-  const dow=DOW.map(d=>`<div class="cal-dow">${d}</div>`).join("");
+  // Weekday headers come from real dates (4 Jan 2026 is a Sunday), so column i
+  // is by construction the weekday that getDay() calls i.
+  const dow=Array.from({length:7},(_,i)=>
+    `<div class="cal-dow">${new Date(2026,0,4+i).toLocaleDateString(dateLocale(),{weekday:"short"})}</div>`).join("");
+  const todayLong=new Date().toLocaleDateString(dateLocale(),{weekday:"long",day:"numeric",month:"long",year:"numeric"});
   // map date -> chips
   const dayMap={};
   state.bills.forEach(b=>{
@@ -947,6 +995,7 @@ function viewBills(){
         <button class="icon-btn" data-action="cal-next">${isRTL()?'‹':'›'}</button>
         <button class="btn btn-sm" data-action="cal-today">${t('today_btn')}</button>
       </div>
+      <div class="cal-today-line">${t('today_btn')}: <b>${todayLong}</b></div>
       <div class="cal-grid">${dow}${cells}</div>
     </div>
     <div class="card"><div class="card-title">${t('all_bills')}</div>${billRows}</div>`;
@@ -1058,68 +1107,16 @@ function viewGoals(){
 /* ============================================================
    MODALS
    ============================================================ */
-function showModal(html){ document.getElementById("modal-root").innerHTML=`<div class="backdrop" data-action="backdrop">${html}</div>`; }
+function showModal(html){
+  const root=document.getElementById("modal-root");
+  root.innerHTML=`<div class="backdrop" data-action="backdrop">${html}</div>`;
+  // Focus now, inside the tap that opened the modal: phones only raise the
+  // keyboard for a focus made during a user gesture, and ignore `autofocus`
+  // on markup inserted after page load.
+  const f=root.querySelector("[autofocus]"); if(f) f.focus();
+}
 function closeModal(){ document.getElementById("modal-root").innerHTML=""; }
 function val(id){ const e=document.getElementById(id); return e?e.value:""; }
-
-/* ---- transaction modal ---- */
-function txModal(tx, defType){
-  const editing=!!tx;
-  const type=tx?tx.type:(defType||"expense");
-  const cats=state.categories.filter(c=>c.type===type);
-  const catOpts=cats.map(c=>`<option value="${c.id}"${tx&&tx.categoryId===c.id?" selected":""}>${esc(catName(c))}</option>`).join("");
-  showModal(`<form class="modal" data-action="save-tx" data-id="${tx?tx.id:""}">
-    <div class="modal-head"><h2>${editing?t('edit'):t('add')} ${t('transaction')}</h2><button type="button" class="icon-btn" data-action="close">${I.x}</button></div>
-    <div class="modal-body">
-      <div class="field"><label>${t('type')}</label>
-        <div class="seg ${type}" id="tx-type-seg">
-          <button type="button" data-type="expense" class="${type==='expense'?'on':''}" data-action="tx-type-toggle">${t('expense')}</button>
-          <button type="button" data-type="income" class="${type==='income'?'on':''}" data-action="tx-type-toggle">${t('income')}</button>
-        </div>
-        <input type="hidden" id="tx-type" value="${type}">
-      </div>
-      <div class="row2">
-        <div class="field"><label>${t('amount_cur',{c:CONFIG.currency})}</label>
-          <input id="tx-amount" class="input" type="number" min="0" step="0.01" inputmode="decimal" value="${tx?tx.amount:""}" required></div>
-        <div class="field"><label>${t('date')}</label>
-          <input id="tx-date" class="input" type="date" value="${tx?tx.date:todayISO()}" required></div>
-      </div>
-      <div class="field"><label>${t('category')}</label>
-        <select id="tx-cat" class="input">${catOpts}</select></div>
-      <div class="field"><label>${t('note_optional')}</label>
-        <input id="tx-note" class="input" type="text" maxlength="120" value="${tx?esc(tx.note||''):''}" placeholder="${t('note_ph')}"></div>
-    </div>
-    <div class="modal-foot">
-      <button type="button" class="btn" data-action="close">${t('cancel')}</button>
-      <button type="submit" class="btn btn-primary">${editing?t('save'):t('add')}</button>
-    </div>
-  </form>`);
-}
-function refreshTxCats(type){
-  const sel=document.getElementById("tx-cat"); if(!sel) return;
-  const cats=state.categories.filter(c=>c.type===type);
-  sel.innerHTML=cats.map(c=>`<option value="${c.id}">${esc(catName(c))}</option>`).join("");
-}
-// Simplified income entry: amount + date + note only (no type/category).
-function incomeModal(){
-  showModal(`<form class="modal" data-action="save-income">
-    <div class="modal-head"><h2>${t('add_income')}</h2><button type="button" class="icon-btn" data-action="close">${I.x}</button></div>
-    <div class="modal-body">
-      <div class="row2">
-        <div class="field"><label>${t('amount_cur',{c:CONFIG.currency})}</label>
-          <input id="inc-amount" class="input" type="number" min="0" step="0.01" inputmode="decimal" required autofocus></div>
-        <div class="field"><label>${t('date')}</label>
-          <input id="inc-date" class="input" type="date" value="${todayISO()}" required></div>
-      </div>
-      <div class="field"><label>${t('note_optional')}</label>
-        <input id="inc-note" class="input" type="text" maxlength="120" placeholder="${t('note_ph')}"></div>
-    </div>
-    <div class="modal-foot">
-      <button type="button" class="btn" data-action="close">${t('cancel')}</button>
-      <button type="submit" class="btn btn-primary">${I.plus} ${t('add')}</button>
-    </div>
-  </form>`);
-}
 
 /* ---- category manager ---- */
 function catManagerModal(){
@@ -1272,7 +1269,19 @@ function toast(msg){
 /* ============================================================
    ACTIONS
    ============================================================ */
-function getNum(id){ const v=parseFloat(val(id)); return isNaN(v)?NaN:v; }
+// Read an amount the way people type it on a phone: Arabic-Indic or Persian
+// digits, an Arabic or comma decimal mark, thousands separators and stray
+// spaces are all accepted. Returns NaN for anything that is not a number.
+function parseAmount(raw){
+  let s=String(raw==null?"":raw).trim()
+    .replace(/[٠-٩]/g,d=>d.charCodeAt(0)-0x0660)
+    .replace(/[۰-۹]/g,d=>d.charCodeAt(0)-0x06F0)
+    .replace(/[\s٬]/g,"").replace(/٫/g,".");
+  if(s.includes(",")) s = s.includes(".") ? s.replace(/,/g,"") : s.replace(",",".");
+  if(!/^\d*\.?\d+$/.test(s) && !/^\d+\.$/.test(s)) return NaN;
+  return Math.round(parseFloat(s)*100)/100;
+}
+function getNum(id){ return parseAmount(val(id)); }
 
 document.addEventListener("click",e=>{
   const el=e.target.closest("[data-action]"); if(!el) return;
@@ -1295,23 +1304,30 @@ document.addEventListener("click",e=>{
 
   // quick add
   if(a==="qadd"){ submitQuickAdd(); return; }
-  if(a==="qadd-mobile"){ quickGridModal(); return; }
-  if(a==="qgrid-pick"){ quickAmountModal(id); return; }
-
-  // dashboard / generic add
-  if(a==="add-tx"){ txModal(null); return; }
-  if(a==="add-income"){ incomeModal(); return; }
-  if(a==="edit-tx"){ txModal(state.transactions.find(t=>t.id===id)); return; }
-  if(a==="del-tx"){ if(confirm(t("c_del_tx"))){ state.transactions=state.transactions.filter(x=>x.id!==id); commit(); toast(t("t_tx_deleted")); } return; }
-
-  // tx type toggle in modal
-  if(a==="tx-type-toggle"){
-    const type=el.dataset.type;
-    document.getElementById("tx-type").value=type;
-    document.querySelectorAll("#tx-type-seg button").forEach(b=>b.classList.toggle("on",b.dataset.type===type));
-    const seg=document.getElementById("tx-type-seg"); seg.className="seg "+type;
-    refreshTxCats(type); return;
+  if(a==="add-expense"||a==="add-tx"){ entrySheet({type:"expense"}); return; }
+  if(a==="add-income"){ entrySheet({type:"income"}); return; }
+  if(a==="edit-tx"){ const x=state.transactions.find(t=>t.id===id); if(x) entrySheet({tx:x}); return; }
+  if(a==="en-cat"){
+    document.getElementById("en-cat").value=id;
+    document.querySelectorAll('[data-action="en-cat"]').forEach(b=>{
+      const on=b.dataset.id===id; b.classList.toggle("on",on); b.setAttribute("aria-pressed",on); });
+    return;
   }
+  if(a==="en-day"){
+    document.getElementById("en-date").value=dayOffsetISO(Number(el.dataset.day));
+    syncEntryDayChips(); return;
+  }
+
+  // transaction filters
+  if(a==="tx-filter"){ ui.txFilter=id; render(); return; }
+  if(a==="tx-month-all"){ ui.txMonth=ui.txMonth==="all"?monthKey(todayISO()):"all"; render(); return; }
+  if(a==="tx-month-prev"||a==="tx-month-next"){
+    const nowMk=monthKey(todayISO());
+    ui.txMonth = ui.txMonth==="all" ? nowMk : shiftMonth(ui.txMonth, a==="tx-month-prev"?-1:1);
+    render(); return;
+  }
+
+  if(a==="del-tx"){ if(confirm(t("c_del_tx"))){ state.transactions=state.transactions.filter(x=>x.id!==id); commit(); toast(t("t_tx_deleted")); } return; }
 
   // categories
   if(a==="manage-cats"){ catManagerModal(); return; }
@@ -1356,28 +1372,21 @@ document.addEventListener("submit",e=>{
   const a=form.dataset.action, id=form.dataset.id;
   e.preventDefault();
 
-  if(a==="save-qadd"){
-    const amount=getNum("qa-m-amount");
-    if(isNaN(amount)||amount<=0){ toast(t("t_enter_amount")); return; }
-    state.transactions.push({ id:uid("t"), type:"expense", amount, categoryId:id, date:todayISO(), note:"" });
-    closeModal(); commit(); toast(t("t_tx_added")); return;
-  }
-
-  if(a==="save-income"){
-    const amount=getNum("inc-amount");
-    if(isNaN(amount)||amount<=0){ toast(t("t_enter_amount")); return; }
-    const incCat=state.categories.find(c=>c.type==="income"); // default income bucket
-    state.transactions.push({ id:uid("t"), type:"income", amount, categoryId:incCat?incCat.id:"",
-      date:val("inc-date")||todayISO(), note:val("inc-note").trim() });
-    closeModal(); commit(); toast(t("t_tx_added")); return;
-  }
-
-  if(a==="save-tx"){
-    const amount=getNum("tx-amount");
-    if(isNaN(amount)||amount<=0){ toast(t("t_enter_amount")); return; }
-    const obj={ type:val("tx-type"), amount, categoryId:val("tx-cat"), date:val("tx-date"), note:val("tx-note").trim() };
-    if(id){ const txn=state.transactions.find(x=>x.id===id); Object.assign(txn,obj); toast(t("t_tx_updated")); }
-    else { obj.id=uid("t"); state.transactions.push(obj); toast(t("t_tx_added")); }
+  if(a==="save-entry"){
+    const amount=getNum("en-amount");
+    if(isNaN(amount)||amount<=0){ toast(t("t_enter_amount")); const i=document.getElementById("en-amount"); if(i) i.focus(); return; }
+    const type=val("en-type"), categoryId=val("en-cat");
+    if(type==="expense"&&!categoryId){ toast(t("t_pick_category")); return; }
+    const txn=id&&state.transactions.find(x=>x.id===id);
+    // Income has no note field: keep whatever note an edited entry already had.
+    const noteEl=document.getElementById("en-note");
+    const note=noteEl?noteEl.value.trim():(txn&&txn.note||"");
+    const obj={ type, amount, categoryId, date:val("en-date")||todayISO(), note };
+    if(txn){ Object.assign(txn,obj); toast(t("t_tx_updated")); }
+    else {
+      obj.id=uid("t"); state.transactions.push(obj); toast(t("t_tx_added"));
+      if(type==="expense") ui.qaCat=categoryId; // next entry starts on the same category
+    }
     closeModal(); commit(); return;
   }
 
@@ -1393,6 +1402,7 @@ document.addEventListener("submit",e=>{
     const amount=getNum("b-amount");
     if(isNaN(amount)||amount<=0){ toast(t("t_enter_amount")); return; }
     const obj={ name:val("b-name").trim(), amount, dueDate:val("b-due"), recurring:val("b-rec"), categoryId:val("b-cat") };
+    if(obj.dueDate) obj.anchorDay=parseISO(obj.dueDate).getDate();
     if(id){ const b=state.bills.find(b=>b.id===id); Object.assign(b,obj); toast(t("t_bill_updated")); }
     else { obj.id=uid("b"); obj.history=[]; obj.paid=false; state.bills.push(obj); toast(t("t_bill_added")); }
     closeModal(); commit(); return;
@@ -1449,9 +1459,7 @@ document.addEventListener("change",e=>{
   const a=el.dataset.action;
   if(a==="dash-month"){ ui.dashMonth=el.value||ui.dashMonth; render(); }
   else if(a==="budget-month"){ ui.budgetMonth=el.value||ui.budgetMonth; render(); }
-  else if(a==="tx-month"){ ui.txMonth=el.value; render(); }
-  else if(a==="tx-cat"){ ui.txCat=el.value; render(); }
-  else if(a==="tx-type"){ ui.txType=el.value; render(); }
+  else if(a==="en-date"){ syncEntryDayChips(); }
   else if(a==="qa-cat"){ ui.qaCat=el.value; } // remember selection; no re-render needed
 });
 
@@ -1489,7 +1497,14 @@ function payBill(id){
   b.history=b.history||[];
   b.history.push({ due:b.dueDate, paidOn:todayISO(), amount:b.amount });
   if(b.recurring==="none"){ b.paid=true; }
-  else { b.dueDate=addPeriod(b.dueDate,b.recurring); }
+  else if(b.recurring==="weekly"){ b.dueDate=addPeriod(b.dueDate,"weekly"); }
+  else {
+    // Roll forward, then return to the bill's real day so a 31st that was
+    // clamped to 28 Feb goes back to 31 Mar instead of staying on the 28th.
+    const day=billDay(b); b.anchorDay=day;
+    const n=stepDate(parseISO(b.dueDate),b.recurring,1);
+    b.dueDate=localISO(new Date(n.getFullYear(),n.getMonth(),clampDay(n.getFullYear(),n.getMonth(),day)));
+  }
   commit(); toast(b.recurring==="none"?t("t_bill_paid_logged"):t("t_paid_rolled",{d:fmtDate(b.dueDate)}));
 }
 
@@ -1651,6 +1666,27 @@ async function logout(){
     if(!ticking){ requestAnimationFrame(update); ticking=true; }
   },{passive:true});
 })();
+
+/* ---------- keep "today" live ----------
+   The page can stay open (or be restored from the phone's back/forward cache)
+   across midnight. When the date changes, re-render so the greeting, today's
+   calendar cell and due-in-N-days labels are current, and move any view that
+   was following the current month on to the new one. */
+let _today=todayISO();
+function checkDayRollover(){
+  const now=todayISO(); if(now===_today) return;
+  const oldMk=monthKey(_today), newMk=monthKey(now); _today=now;
+  if(newMk!==oldMk){
+    ["dashMonth","budgetMonth","txMonth"].forEach(k=>{ if(ui[k]===oldMk) ui[k]=newMk; });
+    const [oy,om]=oldMk.split("-").map(Number);
+    if(ui.calY===oy&&ui.calM===om-1){ const d=new Date(); ui.calY=d.getFullYear(); ui.calM=d.getMonth(); }
+  }
+  render();
+}
+setInterval(checkDayRollover,30000);
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden) checkDayRollover(); });
+window.addEventListener("focus",checkDayRollover);
+window.addEventListener("pageshow",checkDayRollover);
 
 /* ---------- boot ---------- */
 (async function init(){

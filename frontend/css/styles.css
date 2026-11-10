@@ -274,10 +274,50 @@ img,svg,canvas{max-width:100%}
 .qadd-amt{flex:1;min-width:80px}
 .qadd-cat{width:auto;max-width:200px}
 .qadd-mobile{display:none;width:100%;justify-content:center;margin-bottom:16px}
-.qgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.qtile{border:none;border-radius:12px;padding:16px 6px;color:#fff;font-weight:600;font-size:13px;
-  display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;text-align:center}
-.qtile .qtile-dot{width:18px;height:18px;border-radius:50%;background:rgba(255,255,255,.85)}
+.qadd-note{flex:1.3;min-width:120px}
+
+/* chips: category picker in the entry sheet + transaction filters */
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{display:inline-flex;align-items:center;gap:7px;min-height:38px;padding:7px 14px;border-radius:999px;
+  background:var(--surface-2);border:1px solid var(--border);color:var(--text);font-size:13.5px;font-weight:600;
+  white-space:nowrap;transition:background .12s,border-color .12s}
+.chip:hover{border-color:var(--border-2)}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.cat-chip .dot{background:var(--c)}
+/* selected category keeps readable text in both themes: tinted fill + ring in its own colour */
+.cat-chip.on{background:color-mix(in srgb,var(--c) 22%,var(--surface));border-color:var(--c);
+  box-shadow:inset 0 0 0 1px var(--c);color:var(--text)}
+
+/* one-screen entry sheet */
+.entry-amt{display:flex;gap:10px;align-items:stretch;margin-bottom:14px}
+.entry-amt-box{flex:1;min-width:0;display:flex;align-items:center;gap:8px;padding:0 14px;border-radius:12px;
+  background:var(--surface-2);border:1px solid var(--border);cursor:text}
+.entry-amt-box:focus-within{border-color:var(--accent);background:var(--surface)}
+.entry-cur{color:var(--text-faint);font-weight:700;font-size:14px}
+.entry-amt-input{flex:1;min-width:0;width:100%;background:none;border:none;outline:none;color:var(--text);
+  font-size:26px;font-weight:750;padding:9px 0;font-variant-numeric:tabular-nums}
+.entry-go{padding-inline:20px;border-radius:12px;font-size:15px;flex-shrink:0}
+.entry-cats{margin-bottom:14px}
+.entry-date{display:flex;gap:8px;align-items:center;margin-top:10px}
+.entry-date .input{flex:1;min-width:0;width:auto}
+
+/* transaction filter bar */
+.tx-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.tx-bar-end{margin-inline-start:auto}
+.month-step{display:flex;align-items:center;gap:2px;background:var(--surface);border:1px solid var(--border);
+  border-radius:999px;padding:3px}
+.month-step-lbl{min-width:122px;text-align:center;font-weight:700;font-size:14px;padding:0 4px}
+.month-step .icon-btn{border-radius:50%;font-size:20px;line-height:1}
+.month-step .icon-btn:disabled{opacity:.3;cursor:default}
+.cal-today-line{font-size:12.5px;color:var(--text-dim);margin:-6px 0 12px}
+
+/* floating add button (phones only) */
+.fab{display:none;position:fixed;inset-inline-end:16px;bottom:calc(76px + env(safe-area-inset-bottom,0px));
+  width:56px;height:56px;border-radius:50%;background:var(--accent);color:#fff;
+  box-shadow:0 8px 22px rgba(0,0,0,.35);z-index:60;align-items:center;justify-content:center}
+.fab svg{width:26px;height:26px}
+.fab:active{transform:scale(.94)}
+.fab[hidden]{display:none !important}
 .snap-big{font-size:30px;font-weight:800;line-height:1.1}
 .snap-row{margin-bottom:12px}
 .snap-empty{text-align:center;padding:8px 0}
@@ -289,6 +329,14 @@ img,svg,canvas{max-width:100%}
 @media(max-width:760px){
   .qadd-desktop{display:none}
   .qadd-mobile{display:flex}
+  .fab{display:flex}
+  /* iOS zooms the page whenever a focused field's text is under 16px, and the
+     user then has to drag the page back into place. 16px switches that off. */
+  input,select,textarea,.input{font-size:16px}
+  .chip{min-height:42px}
+  .month-step{flex:1}
+  .month-step-lbl{flex:1;min-width:0}
+  .month-step .icon-btn{width:40px;height:40px}
   .layout{flex-direction:column}
   .sidebar{position:fixed;bottom:0;left:0;right:0;top:auto;width:100%;height:auto;
     flex-direction:row;border-right:none;border-top:1px solid var(--border);z-index:50;

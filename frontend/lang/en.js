@@ -27,7 +27,7 @@ window.LANG_EN = {
     savings_goals:"Savings Goals", saved_total:"{x} saved total",
     good_morning:"Good morning", good_afternoon:"Good afternoon", good_evening:"Good evening",
     heres_your_money:"Here's your money, {m}", net:"Net", add_transaction:"Add Transaction",
-    add_expense:"Add expense", back:"Back", t_pick_category:"Pick a category.",
+    yesterday:"Yesterday", all:"All", add_expense:"Add expense", back:"Back", t_pick_category:"Pick a category.",
     budget_snapshot:"Budget Snapshot", left_to_spend:"left of {x}", spent_this_month:"spent this month",
     set_budgets:"Set budgets", snap_empty:"Set budgets to see your spending at a glance.",
     snap_no_cats:"No category budgets set yet.",
