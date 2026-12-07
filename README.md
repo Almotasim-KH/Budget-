@@ -89,6 +89,26 @@ test/api.test.js    end-to-end tests
 .env                secrets (gitignored) — never commit this
 ```
 
+## Deploy (Hostinger)
+
+budgettr.com runs on Hostinger shared hosting as a Node.js website (Node 24,
+Express, entry file `backend/index.js`), with its MySQL database on the same
+server.
+
+- **Environment variables** are set in the website's Node.js settings
+  in hPanel, not read from `.env`: `NODE_ENV=production`, `DATABASE_URL` (host
+  `127.0.0.1`, not `localhost`) and `SESSION_SECRET`.
+- **Deploy a clean archive of a commit**, not the project folder, so gitignored
+  files such as `.env` and backups are never uploaded:
+  ```
+  git archive --format=tar.gz HEAD -o ignore/deploy/budgettr.tar.gz
+  ```
+  Then deploy that archive to budgettr.com through the Hostinger API or hPanel.
+- **DNS** for budgettr.com is managed at Hostinger and points to Hostinger's CDN.
+- Tags: `hostinger-v1` (first Hostinger release), `gcp-v1` (the temporary
+  Google Cloud Run version, Nov 2026), `hostinger-v2` (back on Hostinger,
+  Dec 2026).
+
 ## Notes
 
 - `.env` is gitignored; your password is never committed.
